@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,6 +44,11 @@ import kotlin.math.abs
 @Composable
 fun ScalableContainer(
     scaleState: ScreenScaleState,
+    /**
+     * Lay the content out in a viewport that grows by 1/scale along the scroll axis when zoomed out below
+     * fit-to-screen, so the scaled-down content still fills the screen (more pages are visible instead of empty bars).
+     */
+    expandViewportWhenZoomedOut: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val platform = LocalPlatform.current
@@ -66,9 +72,24 @@ fun ScalableContainer(
     val scrollOrientation = scaleState.scrollOrientation.collectAsState().value ?: Vertical
     val scrollConfig = remember { platformScrollConfig() }
     val density = LocalDensity.current
+
+    val areaKnown = areaSize.width > 0 && areaSize.height > 0
+    val expansion =
+        if (expandViewportWhenZoomedOut && areaKnown && currentTransforms.scale > 0f)
+            (scaleState.scaleForFullVisibility() / currentTransforms.scale).coerceAtLeast(1f)
+        else 1f
+    // the scaled container covers the whole screen, so gestures work on every part of it
+    val containerSizeModifier =
+        if (expandViewportWhenZoomedOut && areaKnown) with(density) {
+            Modifier.requiredSize(
+                width = (areaSize.width * expansion).toDp(),
+                height = (areaSize.height * expansion).toDp()
+            )
+        } else Modifier
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
+        modifier = containerSizeModifier
             .graphicsLayer {
                 scaleX = currentTransforms.scale
                 scaleY = currentTransforms.scale
@@ -105,7 +126,7 @@ fun ScalableContainer(
                     if (scaleState.isZoomAnimating) return@detectTransformGestures
                     if (zoom != 1.0f) {
                         // can go below fit-to-screen zoom while pinching and stays there
-                        scaleState.zoomGesture(zoom, centroid - areaCenter)
+                        scaleState.zoomGesture(zoom, centroid - Offset(size.width / 2f, size.height / 2f))
                     } else {
                         scaleState.addPan(event, pan)
                     }
@@ -129,7 +150,25 @@ fun ScalableContainer(
                 }
             }
     ) {
-        content()
+        if (expandViewportWhenZoomedOut) {
+            // pages keep their size across the cross axis, only the scroll axis viewport grows
+            val contentSizeModifier = if (!areaKnown) Modifier else with(density) {
+                when (scrollOrientation) {
+                    Vertical -> Modifier.requiredSize(
+                        width = areaSize.width.toDp(),
+                        height = (areaSize.height * expansion).toDp()
+                    )
+
+                    Horizontal -> Modifier.requiredSize(
+                        width = (areaSize.width * expansion).toDp(),
+                        height = areaSize.height.toDp()
+                    )
+                }
+            }
+            Box(modifier = contentSizeModifier, content = content)
+        } else {
+            content()
+        }
     }
 }
 

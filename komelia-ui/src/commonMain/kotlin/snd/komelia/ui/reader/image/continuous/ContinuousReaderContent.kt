@@ -89,6 +89,12 @@ fun BoxScope.ContinuousReaderContent(
         )
     }
 
+    // zoom out below fit-to-screen is only supported in continuous mode
+    DisposableEffect(screenScaleState) {
+        screenScaleState.allowZoomOutBeyondFit = true
+        onDispose { screenScaleState.allowZoomOutBeyondFit = false }
+    }
+
     val areaSize = screenScaleState.areaSize.collectAsState().value
     val keysState = remember(readingDirection, volumeKeysNavigation) {
         KeyMapState(
@@ -147,7 +153,10 @@ fun BoxScope.ContinuousReaderContent(
             consumed
         }
     ) {
-        ScalableContainer(continuousReaderState.screenScaleState) {
+        ScalableContainer(
+            scaleState = continuousReaderState.screenScaleState,
+            expandViewportWhenZoomedOut = true
+        ) {
             ReaderPages(state = continuousReaderState)
         }
     }

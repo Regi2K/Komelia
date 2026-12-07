@@ -69,6 +69,13 @@ class ScreenScaleState {
     private var zoomJob: Job? = null
 
     /**
+     * Whether user gestures may zoom out below "fit to screen". Only the continuous reader enables it,
+     * because it is the only one that can lay out more content in the extra space.
+     */
+    @Volatile
+    var allowZoomOutBeyondFit = false
+
+    /**
      * Set by user zoom gestures (pinch, double tap + drag). While set, the zoom may go below
      * the "fit to screen" limit (the page becomes smaller than the screen) and stays there,
      * so the content can still be scrolled. It is cleared when the zoom is set programmatically
@@ -305,12 +312,12 @@ class ScreenScaleState {
 
     /**
      * Zoom change coming from a user gesture (pinch or double tap + drag).
-     * Unlike [multiplyZoom] it is allowed to go below the "fit to screen" zoom and stays there.
+     * Unlike [multiplyZoom] it may go below the "fit to screen" zoom (if [allowZoomOutBeyondFit]) and stays there.
      * Ignored while a zoom animation is running.
      */
     fun zoomGesture(zoomMultiplier: Float, focus: Offset = Offset.Zero) {
         if (isZoomAnimating) return
-        overZoomOutAllowed = true
+        if (allowZoomOutBeyondFit) overZoomOutAllowed = true
         setZoomInternal(zoom.value * zoomMultiplier, focus)
     }
 
