@@ -91,6 +91,7 @@ fun ScalableContainer(
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    scaleState.cancelZoomAnimation()
                     if (flingInProgress) {
                         flingScope.coroutineContext.cancelChildren()
                         flingInProgress = false
@@ -100,9 +101,10 @@ fun ScalableContainer(
 
             }
             .pointerInput(areaSize) {
-                detectTransformGestures { event, centroid, pan, zoom, _ ->
+                detectTransformGestures(onGestureEnd = scaleState::endZoomGesture) { event, centroid, pan, zoom, _ ->
                     if (zoom != 1.0f) {
-                        scaleState.multiplyZoom(zoom, centroid - areaCenter)
+                        // can go below fit-to-screen zoom while pinching, springs back in onGestureEnd
+                        scaleState.zoomGesture(zoom, centroid - areaCenter)
                     } else {
                         scaleState.addPan(event, pan)
                     }

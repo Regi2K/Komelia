@@ -48,6 +48,7 @@ import kotlin.math.atan2
  */
 suspend fun PointerInputScope.detectTransformGestures(
     panZoomLock: Boolean = false,
+    onGestureEnd: () -> Unit = {},
     onGesture: (changes: List<PointerInputChange>, centroid: Offset, pan: Offset, zoom: Float, rotation: Float) -> Unit
 ) {
     awaitEachGesture {
@@ -103,6 +104,7 @@ suspend fun PointerInputScope.detectTransformGestures(
                 }
             }
         } while (!canceled && event.changes.fastAny { it.pressed })
+        onGestureEnd()
     }
 }
 

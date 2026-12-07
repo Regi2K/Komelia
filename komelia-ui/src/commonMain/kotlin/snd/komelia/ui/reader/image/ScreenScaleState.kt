@@ -2,6 +2,7 @@ package snd.komelia.ui.reader.image
 
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.animateTo
@@ -27,8 +28,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 private val logger = KotlinLogging.logger {}
 
@@ -60,6 +64,17 @@ class ScreenScaleState {
 
     @Volatile
     private var enableOverscrollArea = false
+
+    @Volatile
+    private var zoomJob: Job? = null
+
+    /**
+     * While a zoom gesture is in progress the zoom may go below the "fit to screen" limit
+     * (the page becomes smaller than the screen). When the gesture ends the zoom springs back
+     * to the limit, see [endZoomGesture].
+     */
+    @Volatile
+    private var overZoomOutAllowed = false
 
     fun scaleFor100PercentZoom() =
         max(
@@ -99,8 +114,15 @@ class ScreenScaleState {
         limitTargetInsideArea(areaSize.value, targetSize, zoom)
     }
 
+    private fun minZoom(): Float {
+        val min = zoomLimits.value.start
+        return if (overZoomOutAllowed) min * OVER_ZOOM_OUT_FACTOR else min
+    }
+
+    private fun coerceZoom(zoom: Float) = zoom.coerceIn(minZoom(), zoomLimits.value.endInclusive)
+
     private fun applyLimits() {
-        zoom.value = zoom.value.coerceIn(zoomLimits.value)
+        zoom.value = coerceZoom(zoom.value)
         val scale = zoomToScale(zoom.value)
         offsetXLimits.update { offsetLimits(targetSize.value.width * scale, areaSize.value.width.toFloat()) }
         offsetYLimits.update { offsetLimits(targetSize.value.height * scale, areaSize.value.height.toFloat()) }
@@ -238,7 +260,7 @@ class ScreenScaleState {
     }
 
     fun setZoom(zoom: Float, focus: Offset = Offset.Zero) {
-        val newZoom = zoom.coerceIn(zoomLimits.value)
+        val newZoom = coerceZoom(zoom)
         val newOffset = Transformation.offsetOf(
             point = transformation.value.pointOf(focus),
             transformedPoint = focus,
@@ -247,6 +269,98 @@ class ScreenScaleState {
         this.currentOffset = newOffset
         this.zoom.value = newZoom
         applyLimits()
+    }
+
+    /**
+     * Same as [setZoom] but keeps a fixed content [point] under [focus]. Used by animations so that
+     * offset clamping on previous frames does not make the focal point drift.
+     */
+    private fun setZoomAround(point: Offset, focus: Offset, zoom: Float) {
+        val newZoom = coerceZoom(zoom)
+        this.currentOffset = Transformation.offsetOf(
+            point = point,
+            transformedPoint = focus,
+            scale = zoomToScale(newZoom)
+        )
+        this.zoom.value = newZoom
+        applyLimits()
+    }
+
+    /**
+     * Zoom change coming from a user gesture (pinch or double tap + drag).
+     * Unlike [multiplyZoom] it is allowed to go below the "fit to screen" zoom.
+     * Must be followed by [endZoomGesture] when the gesture finishes.
+     */
+    fun zoomGesture(zoomMultiplier: Float, focus: Offset = Offset.Zero) {
+        cancelZoomAnimation()
+        overZoomOutAllowed = true
+        setZoom(zoom.value * zoomMultiplier, focus)
+    }
+
+    /** Double tap + drag: dragging down zooms in, dragging up zooms out. */
+    fun zoomGestureByDrag(dragDeltaY: Float, focus: Offset) {
+        val height = areaSize.value.height.coerceAtLeast(1)
+        zoomGesture(exp(DRAG_ZOOM_RANGE * dragDeltaY / height), focus)
+    }
+
+    /** Springs back to the "fit to screen" zoom if the gesture left the page smaller than the screen. */
+    fun endZoomGesture() {
+        if (!overZoomOutAllowed) return
+        val min = zoomLimits.value.start
+        if (zoom.value < min) animateZoomTo(min, Offset.Zero)
+        else {
+            overZoomOutAllowed = false
+            applyLimits()
+        }
+    }
+
+    fun cancelZoomAnimation() {
+        zoomJob?.cancel()
+        zoomJob = null
+    }
+
+    /** Animates the zoom to [targetZoom] keeping the content under [focus] (relative to the area center) in place. */
+    fun animateZoomTo(
+        targetZoom: Float,
+        focus: Offset = Offset.Zero,
+        durationMillis: Int = ZOOM_ANIMATION_MS,
+    ) {
+        cancelZoomAnimation()
+        val startZoom = zoom.value
+        val target = coerceZoom(targetZoom)
+        val coroutineScope = composeScope
+        if (coroutineScope == null || abs(target - startZoom) < 0.0001f) {
+            setZoom(target, focus)
+            if (target >= zoomLimits.value.start) overZoomOutAllowed = false
+            applyLimits()
+            return
+        }
+
+        val focalPoint = transformation.value.pointOf(focus)
+        zoomJob = coroutineScope.launch {
+            AnimationState(initialValue = 0f).animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis, easing = FastOutSlowInEasing)
+            ) {
+                // interpolate in log space so the zoom speed feels constant
+                setZoomAround(focalPoint, focus, startZoom * (target / startZoom).pow(value))
+            }
+            if (target >= zoomLimits.value.start) overZoomOutAllowed = false
+            applyLimits()
+        }
+    }
+
+    /**
+     * Double tap behaviour: zooms in around [focus] if the page is (nearly) fully visible,
+     * otherwise zooms back out to fit the screen.
+     */
+    fun toggleZoomAt(focus: Offset) {
+        val fit = zoomLimits.value.start
+        if (zoom.value > fit * 1.1f) {
+            animateZoomTo(fit, focus)
+        } else {
+            animateZoomTo(max(1f, fit * DOUBLE_TAP_ZOOM_IN_FACTOR), focus)
+        }
     }
 
     fun setOffset(offset: Offset) {
@@ -261,6 +375,7 @@ class ScreenScaleState {
 
     fun apply(other: ScreenScaleState) {
         scrollJob?.cancel()
+        cancelZoomAnimation()
         currentOffset = other.currentOffset
 
         if (other.targetSize.value != this.targetSize.value || other.zoom.value != this.zoom.value) {
@@ -273,6 +388,19 @@ class ScreenScaleState {
             this.zoom.value = other.zoom.value
         }
         applyLimits()
+    }
+
+    private companion object {
+        /** How far (relative to the fit-to-screen zoom) a gesture can zoom out before springing back */
+        const val OVER_ZOOM_OUT_FACTOR = 0.5f
+
+        /** Zoom multiplier for dragging the whole screen height during double tap + drag (e^3) */
+        const val DRAG_ZOOM_RANGE = 3f
+
+        /** Double tap zoom-in target is this many times the fit-to-screen zoom (at least 100%) */
+        const val DOUBLE_TAP_ZOOM_IN_FACTOR = 2.5f
+
+        const val ZOOM_ANIMATION_MS = 300
     }
 
     data class Transformation(

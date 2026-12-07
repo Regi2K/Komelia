@@ -12,12 +12,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType.Companion.KeyUp
 import androidx.compose.ui.input.key.isAltPressed
@@ -208,6 +210,7 @@ fun ReaderControlsOverlay(
     onSettingsMenuToggle: () -> Unit,
     contentAreaSize: IntSize,
     modifier: Modifier,
+    scaleState: ScreenScaleState? = null,
     content: @Composable () -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -223,25 +226,51 @@ fun ReaderControlsOverlay(
         else coroutineScope.launch { onPrevPageClick() }
     }
 
+    val onTap: (Offset) -> Unit = { offset ->
+        val actionWidth = contentAreaSize.width.toFloat() / 3
+        when (offset.x) {
+            in 0f..<actionWidth -> leftAction()
+            in actionWidth..actionWidth * 2 -> centerAction()
+            else -> rightAction()
+        }
+    }
+
+    // Double tap zoom delays single taps by the double tap timeout, so it is only enabled on mobile
+    // and not while the settings menu is open (taps close the menu and should be instant)
+    val doubleTapZoomEnabled = scaleState != null && LocalPlatform.current == MOBILE && !isSettingsMenuOpen
+    val currentOnTap by rememberUpdatedState(onTap)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .focusable()
-            .pointerInput(
-                contentAreaSize,
-                readingDirection,
-                onSettingsMenuToggle,
-                isSettingsMenuOpen
-            ) {
-                detectTapGestures { offset ->
-                    val actionWidth = contentAreaSize.width.toFloat() / 3
-                    when (offset.x) {
-                        in 0f..<actionWidth -> leftAction()
-                        in actionWidth..actionWidth * 2 -> centerAction()
-                        else -> rightAction()
+            .then(
+                if (doubleTapZoomEnabled && scaleState != null) {
+                    Modifier.pointerInput(scaleState, contentAreaSize) {
+                        val areaCenter = Offset(contentAreaSize.width / 2f, contentAreaSize.height / 2f)
+                        var dragFocus = Offset.Zero
+                        detectTapAndDoubleTapZoom(
+                            onTap = { currentOnTap(it) },
+                            onDoubleTap = { scaleState.toggleZoomAt(it - areaCenter) },
+                            onZoomDragStart = {
+                                dragFocus = it - areaCenter
+                                scaleState.cancelZoomAnimation()
+                            },
+                            onZoomDrag = { scaleState.zoomGestureByDrag(it, dragFocus) },
+                            onZoomDragEnd = { scaleState.endZoomGesture() },
+                        )
+                    }
+                } else {
+                    Modifier.pointerInput(
+                        contentAreaSize,
+                        readingDirection,
+                        onSettingsMenuToggle,
+                        isSettingsMenuOpen
+                    ) {
+                        detectTapGestures { offset -> onTap(offset) }
                     }
                 }
-            },
+            ),
         contentAlignment = Alignment.Center
     ) {
         content()
