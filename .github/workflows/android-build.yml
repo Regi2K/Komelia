@@ -59,11 +59,16 @@ jobs:
           done < libs.txt
           ls -la "$dest"
 
+      # must be a separate Gradle invocation: the sqlite module's merge task doesn't declare a dependency on it,
+      # and Gradle 9 fails the build if both run in the same task graph
+      - name: Extract sqlite native lib
+        run: ./gradlew :komelia-infra:database:sqlite:android-arm64-ExtractSqliteLib --stacktrace
+
       - name: Build epub readers and APK
         run: |
           task=androidRelease
           if [ "${{ inputs.build_type }}" = "debug" ]; then task=androidDebug; fi
-          ./gradlew buildEpubReaders :komelia-infra:database:sqlite:android-arm64-ExtractSqliteLib "$task" --stacktrace
+          ./gradlew buildEpubReaders "$task" --stacktrace
 
       # --- release APKs come out unsigned, sign them so they can be installed ---
       - name: Prepare signing key
@@ -107,3 +112,4 @@ jobs:
         with:
           name: komelia-${{ inputs.build_type }}-arm64
           path: out/*.apk
+
