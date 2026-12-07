@@ -1,0 +1,109 @@
+name: Android APK (arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_apk_url:
+        description: "Direct download URL of an official Komelia release APK of the SAME version (its arm64 native libs are reused)"
+        required: true
+      build_type:
+        description: "Build type"
+        type: choice
+        options: [release, debug]
+        default: release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # secrets can't be used in `if:` directly, so expose whether they exist
+      HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      # only the Kotlin submodules are needed; skip the huge native ones (onnxruntime, libjxl, ...)
+      - name: Init Kotlin submodules
+        run: git submodule update --init --depth 1 third_party/ChipTextField third_party/compose-sonner third_party/secret-service
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Reuse prebuilt native libs from the official APK
+        env:
+          APK_URL: ${{ inputs.upstream_apk_url }}
+        run: |
+          curl -fL -o upstream.apk "$APK_URL"
+          unzip -q upstream.apk 'lib/arm64-v8a/*' -d apk
+          dest=komelia-infra/jni/src/androidMain/jniLibs/arm64-v8a
+          mkdir -p "$dest"
+          # library names Gradle expects (linuxCommonLibs + androidLibs in build.gradle.kts)
+          sed -n '/val linuxCommonLibs/,/val desktopLinuxLibs/p' build.gradle.kts \
+            | grep -o '"lib[^"]*\.so"' | tr -d '"' | sort -u > libs.txt
+          while read -r lib; do
+            if [ -f "apk/lib/arm64-v8a/$lib" ]; then cp "apk/lib/arm64-v8a/$lib" "$dest/"
+            else echo "not in apk (ok if desktop-only): $lib"; fi
+          done < libs.txt
+          ls -la "$dest"
+
+      - name: Build epub readers and APK
+        run: |
+          task=androidRelease
+          if [ "${{ inputs.build_type }}" = "debug" ]; then task=androidDebug; fi
+          ./gradlew buildEpubReaders :komelia-infra:database:sqlite:android-arm64-ExtractSqliteLib "$task" --stacktrace
+
+      # --- release APKs come out unsigned, sign them so they can be installed ---
+      - name: Prepare signing key
+        if: inputs.build_type == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGN_ALIAS=${KEY_ALIAS:-komelia}" >> "$GITHUB_ENV"
+            echo "SIGN_PASS=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No KEYSTORE_BASE64 secret found - signing with a throwaway key. Each build will have a different signature, so you must uninstall the previous build before installing a new one."
+            pass=$(openssl rand -hex 16)
+            echo "::add-mask::$pass"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -alias komelia -keyalg RSA -keysize 4096 \
+              -validity 36500 -storepass "$pass" -keypass "$pass" -dname "CN=Komelia fork"
+            echo "SIGN_ALIAS=komelia" >> "$GITHUB_ENV"
+            echo "SIGN_PASS=$pass" >> "$GITHUB_ENV"
+          fi
+
+      - name: Sign release APK
+        if: inputs.build_type == 'release'
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          unsigned=$(ls komelia-app/androidApp/build/outputs/apk/release/*.apk | head -1)
+          mkdir -p out
+          KS_PASS="$SIGN_PASS" "$apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$SIGN_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS --out out/komelia-release-arm64.apk "$unsigned"
+          "$apksigner" verify --verbose out/komelia-release-arm64.apk | head -5
+
+      - name: Collect debug APK
+        if: inputs.build_type == 'debug'
+        run: |
+          mkdir -p out
+          cp komelia-app/androidApp/build/outputs/apk/debug/*.apk out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: komelia-${{ inputs.build_type }}-arm64
+          path: out/*.apk
