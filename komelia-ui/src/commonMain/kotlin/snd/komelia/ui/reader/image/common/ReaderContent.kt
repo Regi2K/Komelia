@@ -252,10 +252,7 @@ fun ReaderControlsOverlay(
                         detectTapAndDoubleTapZoom(
                             onTap = { currentOnTap(it) },
                             onDoubleTap = { scaleState.toggleZoomAt(it - areaCenter) },
-                            onZoomDragStart = {
-                                dragFocus = it - areaCenter
-                                scaleState.cancelZoomAnimation()
-                            },
+                            onZoomDragStart = { dragFocus = it - areaCenter },
                             onZoomDrag = { scaleState.zoomGestureByDrag(it, dragFocus) },
                             onZoomDragEnd = { scaleState.endZoomGesture() },
                         )
