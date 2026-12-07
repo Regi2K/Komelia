@@ -372,16 +372,17 @@ class ScreenScaleState {
     }
 
     /**
-     * Double tap behaviour: zooms in around [focus] if the page is (nearly) fully visible,
-     * otherwise zooms back out to fit the screen.
+     * Double tap behaviour:
+     * - zoomed out below fit-to-screen: returns to fit-to-screen
+     * - zoomed in: zooms back out to fit-to-screen
+     * - page (nearly) fully visible: zooms in around [focus]
      */
     fun toggleZoomAt(focus: Offset) {
         if (isZoomAnimating) return
         val fit = zoomLimits.value.start
-        if (zoom.value > fit * 1.1f) {
-            animateZoomTo(fit, focus)
-        } else {
-            animateZoomTo(max(1f, fit * DOUBLE_TAP_ZOOM_IN_FACTOR), focus)
+        when {
+            zoom.value < fit * 0.98f || zoom.value > fit * 1.1f -> animateZoomTo(fit, focus)
+            else -> animateZoomTo(max(1f, fit * DOUBLE_TAP_ZOOM_IN_FACTOR), focus)
         }
     }
 
